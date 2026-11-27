@@ -729,7 +729,8 @@ static bool notation_abc(const std::vector<NotEvent> & events,
                          const NotTables &             tables,
                          bool                          melody_only,
                          std::string *                 abc,
-                         std::string *                 error) {
+                         std::string *                 error,
+                         bool                          instrumental = false) {
     // Notes, clipped to the song
     struct Note {
         double start, end;
@@ -743,6 +744,17 @@ static bool notation_abc(const std::vector<NotEvent> & events,
             if (end > e.time) {
                 notes.push_back({ e.time, end, n.pitch, n.track });
             }
+        }
+    }
+    if (instrumental &&
+        std::any_of(notes.begin(), notes.end(), [](const Note & note) { return note.track == 0; })) {
+        // When a singer carried the tune, play that line on instruments.
+        // The instrumental lane is monophonic, so keep one lead line.
+        notes.erase(std::remove_if(notes.begin(), notes.end(), [](const Note & note) {
+            return note.track == 1;
+        }), notes.end());
+        for (Note & note : notes) {
+            note.track = 1;
         }
     }
     std::sort(notes.begin(), notes.end(), [](const Note & a, const Note & b) {

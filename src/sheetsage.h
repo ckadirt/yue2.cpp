@@ -1087,7 +1087,8 @@ static bool ss2_transcribe(SheetSage2 *        m,
                            std::string *       abc,
                            std::string *       error,
                            const DebugDumper * dbg,
-                           bool (*cancelled)(void *) = nullptr, void * cancel_data = nullptr) {
+                           bool (*cancelled)(void *) = nullptr, void * cancel_data = nullptr,
+                           bool instrumental = false) {
     const SS2Config & c         = m->cfg;
     const double      length    = c.window_seconds;
     const double      overlap   = 200.0;
@@ -1176,7 +1177,7 @@ static bool ss2_transcribe(SheetSage2 *        m,
         accepted = accept_end;
         start    = std::min(start + (length - overlap), duration - length);
     }
-    bool ok = notation_abc(stitched, duration, m->tok.tables, melody_only, abc, error);
+    bool ok = notation_abc(stitched, duration, m->tok.tables, melody_only, abc, error, instrumental);
     fprintf(stderr, "[SheetSage] Transcribed: %.1f s of audio, %zu events, %.1f s%s\n", duration, stitched.size(),
             total.ms() / 1000.0, ok ? "" : ", no score");
     return ok;

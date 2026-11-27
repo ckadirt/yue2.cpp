@@ -365,7 +365,8 @@ cantor_status encode_source(cantor_ctx & c, const uint8_t * input, size_t size, 
         DebugDumper dbg{};
         std::string message;
         if (!ss2_transcribe(model.get(), mono.data(), static_cast<int>(mono.size()), request.cot == "melody",
-                            &request.abc, &message, &dbg, Call::cancelled, &call) || request.abc.empty()) {
+                            &request.abc, &message, &dbg, Call::cancelled, &call, request.lyrics.empty()) ||
+            request.abc.empty()) {
             if (call.stopped) return interrupted();
             throw std::runtime_error("source transcription failed: " + message);
         }
