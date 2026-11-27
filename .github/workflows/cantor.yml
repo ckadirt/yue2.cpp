@@ -90,7 +90,7 @@ jobs:
       - name: Build and test the actual C ABI
         shell: bash
         run: |
-          cmake --build build-cantor --config Release --target cantor-engine test-cantor-abi test-cantor-checkpoint -j 3
+          cmake --build build-cantor --config Release --target cantor-engine test-cantor-abi test-cantor-checkpoint test-hum-score -j 3
           ctest --test-dir build-cantor -C Release --output-on-failure
       - name: Package and check relocated dependencies
         shell: bash
@@ -138,7 +138,7 @@ jobs:
           '-DCMAKE_CUDA_ARCHITECTURES=75-virtual;80-virtual;86-real'
       - name: Build and test ABI without GPU hardware
         run: |
-          cmake --build build-cantor --target cantor-engine test-cantor-abi test-cantor-checkpoint -j 2
+          cmake --build build-cantor --target cantor-engine test-cantor-abi test-cantor-checkpoint test-hum-score -j 2
           ctest --test-dir build-cantor --output-on-failure
       - name: Package relocated CUDA engine
         run: >-

@@ -19,5 +19,5 @@ case "$backend" in
         ;;
     *) echo 'Usage: build_linux.sh [cpu|cuda12] [build-directory]' >&2; exit 2 ;;
 esac
-cmake --build "$build" --target cantor-engine test-cantor-abi test-cantor-checkpoint -j "${CANTOR_BUILD_JOBS:-2}"
+cmake --build "$build" --target cantor-engine test-cantor-abi test-cantor-checkpoint test-hum-score -j "${CANTOR_BUILD_JOBS:-2}"
 ctest --test-dir "$build" --output-on-failure
