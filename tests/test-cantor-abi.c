@@ -6,7 +6,7 @@
 int main(void) {
     assert(cantor_engine_abi_version() == 1);
     assert(strcmp(cantor_engine_model(), "yue2") == 0);
-    assert(cantor_engine_stages() == ((1u << 2) | (1u << 3) | (1u << 4)));
+    assert(cantor_engine_stages() == ((1u << 2) | (1u << 3) | (1u << 4) | (1u << 5)));
     assert(cantor_engine_load(0, 0, 0) == 0);
     const cantor_component duplicate[] = {{"lm", "a"}, {"lm", "b"}};
     assert(cantor_engine_load(duplicate, 2, 0) == 0);

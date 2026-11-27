@@ -755,7 +755,8 @@ static bool ss2_generate(SheetSage2 *             m,
                          const std::vector<int> & prefix,
                          double                   stop_time,
                          std::vector<int> *       tokens,
-                         const DebugDumper *      dbg) {
+                         const DebugDumper *      dbg,
+                           bool (*cancelled)(void *) = nullptr, void * cancel_data = nullptr) {
     const SS2Config &    c = m->cfg;
     const SS2Tokenizer & t = m->tok;
     Timer                timer;
@@ -777,6 +778,7 @@ static bool ss2_generate(SheetSage2 *             m,
     }
     int token = prefix.back();
     for (int step = 0; (int) tokens->size() < c.max_out; step++) {
+        if (cancelled && cancelled(cancel_data)) return false;
         if (!ss2_decode_step(m, d, token, logits.data())) {
             return false;
         }
@@ -1084,7 +1086,8 @@ static bool ss2_transcribe(SheetSage2 *        m,
                            bool                melody_only,
                            std::string *       abc,
                            std::string *       error,
-                           const DebugDumper * dbg) {
+                           const DebugDumper * dbg,
+                           bool (*cancelled)(void *) = nullptr, void * cancel_data = nullptr) {
     const SS2Config & c         = m->cfg;
     const double      length    = c.window_seconds;
     const double      overlap   = 200.0;
@@ -1109,6 +1112,7 @@ static bool ss2_transcribe(SheetSage2 *        m,
     std::vector<NotEvent> stitched;
     double                start = 0.0, accepted = 0.0;
     for (int index = 0;; index++) {
+        if (cancelled && cancelled(cancel_data)) return false;
         bool   last       = start + length >= duration - 1e-6;
         double accept_end = last ? duration : start + length - lookahead;
         double stop_time  = last ? std::min(duration - start, length) : length - lookahead;
@@ -1147,7 +1151,7 @@ static bool ss2_transcribe(SheetSage2 *        m,
             }
         }
         std::vector<int> tokens;
-        bool             ok = ss2_generate(m, &dec, prefix, stop_time, &tokens, dbg);
+        bool             ok = ss2_generate(m, &dec, prefix, stop_time, &tokens, dbg, cancelled, cancel_data);
         ss2_decoder_free(&dec);
         if (!ok) {
             return false;

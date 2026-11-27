@@ -37,9 +37,11 @@ typedef enum {
     CANTOR_STAGE_CODES   = 2,
     CANTOR_STAGE_DIFFUSE = 3,
     CANTOR_STAGE_DECODE  = 4,
+    CANTOR_STAGE_ENCODE  = 5,
 } cantor_stage;
 
 CANTOR_API uint32_t cantor_engine_stages(void);
+CANTOR_API const char * cantor_engine_capabilities(void);
 
 typedef enum {
     CANTOR_DONE   = 0,

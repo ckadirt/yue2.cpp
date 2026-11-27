@@ -1,7 +1,8 @@
 // Cantor ABI v1 adapter. Numerical work stays in the upstream implementation.
 #include "cantor_engine.h"
 #include "cantor-checkpoint.h"
-#include "audio-normalize.h"
+#include "audio-io.h"
+#include "sheetsage.h"
 #include "pipeline.h"
 #include "version.h"
 #include "yyjson.h"
@@ -69,7 +70,7 @@ struct State {
     int frame = 0, step = 0;
     bool done = false, score_truncated = false, semantic_truncated = false, planned_score = false;
 };
-Yue2Request parse_request(const uint8_t * bytes, size_t size) {
+Yue2Request parse_request(const uint8_t * bytes, size_t size, float source_duration = 0) {
     auto doc = document(bytes, size);
     auto * root = yyjson_doc_get_root(doc.get());
     for (const char * key : {"style", "caption", "description", "tags", "lyrics", "abc", "cot", "semantic_tokens"}) {
@@ -126,6 +127,7 @@ Yue2Request parse_request(const uint8_t * bytes, size_t size) {
     }
     if (!yyjson_obj_get(root, "lm_seed") && r.seed >= 0) r.lm_seed = r.seed;
     if (auto * v = yyjson_obj_get(root, "top_k")) r.semantic_sampling.top_k = yyjson_get_int(v);
+    if (source_duration > 0) r.duration = source_duration;
     require(!r.style.empty(), "style/caption is required");
     require(r.cot == "full" || r.cot == "melody" || r.cot == "off", "invalid cot mode");
     require(r.abc.empty() || r.cot != "off", "ABC requires full or melody mode");
@@ -139,7 +141,8 @@ Yue2Request parse_request(const uint8_t * bytes, size_t size) {
     require(yue2_sampling_valid(r.abc_sampling, "abc") && r.abc_sampling.max_tokens <= 4096, "invalid score sampling");
     require(yue2_sampling_valid(r.semantic_sampling, "semantic") && r.semantic_sampling.max_tokens <= 9000, "invalid semantic sampling");
     for (const char * key : {"src_audio_path", "ref_audio_path"}) {
-        require(!yyjson_obj_get(root, key) || string_value(root, key).empty(), "recording input is not supported yet; supply ABC");
+        if (source_duration > 0 && !strcmp(key, "src_audio_path")) continue;
+        require(!yyjson_obj_get(root, key) || string_value(root, key).empty(), "recordings require the Encode stage");
     }
     r.semantic_sampling.max_tokens = std::min(r.semantic_sampling.max_tokens, std::max(1, int(r.duration * 25)));
     r.semantic_sampling.min_tokens = std::min(r.semantic_sampling.min_tokens, r.semantic_sampling.max_tokens);
@@ -277,6 +280,61 @@ struct StageScope {
         qw3lm_kv_free(&c.pipe.kv);
     }
 };
+// ENCODE hands CODES an ordinary, self-contained score request. A completed
+// checkpoint no longer needs the recording or the transcriber to resume.
+cantor_status encode_source(cantor_ctx & c, const uint8_t * input, size_t size, Call & call,
+                            uint8_t ** out, size_t * length) {
+    auto doc = document(input, size);
+    auto * root = yyjson_doc_get_root(doc.get());
+    std::string path = string_value(root, "src_audio_path", true);
+    require(!path.empty() && path.find(char(0)) == std::string::npos, "invalid prepared source path");
+    require(!c.mert_path.empty() && !c.transcriber_path.empty(), "the installed YuE2 bundle lacks transcription weights");
+    auto interrupted = [&]() {
+        // The prepared WAV is immutable within a job. Retry this stage from
+        // its input until there is a complete score to checkpoint.
+        auto * buffer = static_cast<uint8_t *>(malloc(size));
+        if (!buffer) throw std::bad_alloc();
+        memcpy(buffer, input, size);
+        *out = buffer;
+        *length = size;
+        error(CANTOR_ERR_CANCEL, "source preparation interrupted");
+        return CANTOR_PAUSED;
+    };
+    if (call.progress) call.progress(call.stage, 0, 1, call.data);
+    if (Call::cancelled(&call)) return interrupted();
+    int frames = 0, rate = 0;
+    std::unique_ptr<float, decltype(&free)> pcm(audio_io_read_wav(path.c_str(), &frames, &rate), free);
+    require(pcm && frames > 0 && rate > 0, "cannot decode prepared source WAV");
+    auto request = parse_request(input, size, static_cast<float>(frames) / rate);
+    require(request.cot != "off" && request.abc.empty() && request.semantic_tokens.empty(),
+            "a score-guided cover needs full or melody mode and a recording");
+    std::vector<float> mono;
+    require(mert_mono_24k(pcm.release(), frames, rate, &mono), "source resampling failed");
+    std::unique_ptr<SheetSage2, void(*)(SheetSage2 *)> model(new SheetSage2{}, [](SheetSage2 * m) {
+        ss2_free(m);
+        delete m;
+    });
+    g_backend_n_threads = c.opts.n_threads;
+    if (!ss2_load(model.get(), c.transcriber_path.c_str(), c.mert_path.c_str()))
+        throw std::runtime_error("cannot load MERT and SheetSage2");
+    model->use_flash_attn = model->use_flash_attn && !c.opts.disable_flash_attn;
+    DebugDumper dbg{};
+    std::string message;
+    if (!ss2_transcribe(model.get(), mono.data(), static_cast<int>(mono.size()), request.cot == "melody",
+                        &request.abc, &message, &dbg, Call::cancelled, &call) || request.abc.empty()) {
+        if (call.stopped) return interrupted();
+        throw std::runtime_error("source transcription failed: " + message);
+    }
+    auto json = request_to_json(&request, false);
+    require(json.size() <= 1024 * 1024, "transcribed request exceeds checkpoint budget");
+    auto * buffer = static_cast<uint8_t *>(malloc(json.size()));
+    if (!buffer) throw std::bad_alloc();
+    memcpy(buffer, json.data(), json.size());
+    *out = buffer;
+    *length = json.size();
+    if (call.progress) call.progress(call.stage, 1, 1, call.data);
+    return CANTOR_DONE;
+}
 bool codes(cantor_ctx & c, State & s, Call & call) {
     auto & p = c.pipe; auto & r = s.request;
     BPETokenizer * tok = store_bpe(c.store, c.lm_path.c_str());
@@ -381,7 +439,8 @@ extern "C" {
 uint32_t cantor_engine_abi_version(void) { return CANTOR_ENGINE_ABI; }
 const char * cantor_engine_model(void) { return "yue2"; }
 const char * cantor_engine_version(void) { return YUE2_VERSION; }
-uint32_t cantor_engine_stages(void) { return (1u << CANTOR_STAGE_CODES) | (1u << CANTOR_STAGE_DIFFUSE) | (1u << CANTOR_STAGE_DECODE); }
+const char * cantor_engine_capabilities(void) { return "cover"; }
+uint32_t cantor_engine_stages(void) { return (1u << CANTOR_STAGE_ENCODE) | (1u << CANTOR_STAGE_CODES) | (1u << CANTOR_STAGE_DIFFUSE) | (1u << CANTOR_STAGE_DECODE); }
 cantor_error cantor_engine_last_error_code(void) { return last_code; }
 const char * cantor_engine_last_error(void) { return last_message.c_str(); }
 cantor_ctx * cantor_engine_load(const cantor_component * parts, size_t n, const cantor_load_opts * opts) {
@@ -429,6 +488,10 @@ cantor_status cantor_engine_run_stage(cantor_ctx * c, cantor_stage stage, const 
     try {
         require(c && input && size && output && output_size, "null or empty stage argument");
         c->audio.clear(); c->samples = 0;
+        if (stage == CANTOR_STAGE_ENCODE) {
+            Call call{stage, progress, cancel, userdata};
+            return encode_source(*c, input, size, call, output, output_size);
+        }
         require(stage >= CANTOR_STAGE_CODES && stage <= CANTOR_STAGE_DECODE, "unsupported YuE2 stage");
         const bool packet = size >= magic.size() && !std::memcmp(input, magic.data(), magic.size());
         State state; uint32_t saved_stage = 0;
