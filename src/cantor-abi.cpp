@@ -3,6 +3,7 @@
 #include "cantor-checkpoint.h"
 #include "audio-io.h"
 #include "sheetsage.h"
+#include "hum-score.h"
 #include "pipeline.h"
 #include "version.h"
 #include "yyjson.h"
@@ -310,20 +311,28 @@ cantor_status encode_source(cantor_ctx & c, const uint8_t * input, size_t size, 
             "a score-guided cover needs full or melody mode and a recording");
     std::vector<float> mono;
     require(mert_mono_24k(pcm.release(), frames, rate, &mono), "source resampling failed");
-    std::unique_ptr<SheetSage2, void(*)(SheetSage2 *)> model(new SheetSage2{}, [](SheetSage2 * m) {
-        ss2_free(m);
-        delete m;
-    });
-    g_backend_n_threads = c.opts.n_threads;
-    if (!ss2_load(model.get(), c.transcriber_path.c_str(), c.mert_path.c_str()))
-        throw std::runtime_error("cannot load MERT and SheetSage2");
-    model->use_flash_attn = model->use_flash_attn && !c.opts.disable_flash_attn;
-    DebugDumper dbg{};
-    std::string message;
-    if (!ss2_transcribe(model.get(), mono.data(), static_cast<int>(mono.size()), request.cot == "melody",
-                        &request.abc, &message, &dbg, Call::cancelled, &call) || request.abc.empty()) {
-        if (call.stopped) return interrupted();
-        throw std::runtime_error("source transcription failed: " + message);
+    const auto mode = string_value(root, "source_mode");
+    require(mode.empty() || mode == "hum", "invalid score source mode");
+    if (mode == "hum") {
+        request.cot = "melody";
+        request.abc = hum_score(mono, !request.lyrics.empty());
+        require(!request.abc.empty(), "no stable melody was found in the recording");
+    } else {
+        std::unique_ptr<SheetSage2, void(*)(SheetSage2 *)> model(new SheetSage2{}, [](SheetSage2 * m) {
+            ss2_free(m);
+            delete m;
+        });
+        g_backend_n_threads = c.opts.n_threads;
+        if (!ss2_load(model.get(), c.transcriber_path.c_str(), c.mert_path.c_str()))
+            throw std::runtime_error("cannot load MERT and SheetSage2");
+        model->use_flash_attn = model->use_flash_attn && !c.opts.disable_flash_attn;
+        DebugDumper dbg{};
+        std::string message;
+        if (!ss2_transcribe(model.get(), mono.data(), static_cast<int>(mono.size()), request.cot == "melody",
+                            &request.abc, &message, &dbg, Call::cancelled, &call) || request.abc.empty()) {
+            if (call.stopped) return interrupted();
+            throw std::runtime_error("source transcription failed: " + message);
+        }
     }
     auto json = request_to_json(&request, false);
     require(json.size() <= 1024 * 1024, "transcribed request exceeds checkpoint budget");
