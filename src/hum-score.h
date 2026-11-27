@@ -58,6 +58,9 @@ static std::string hum_score(const std::vector<float> & mono, bool vocal) {
     // A lead sheet has complete bars. Padding with rests does not change the
     // requested audio duration, which is taken from the recording.
     notes.resize(((notes.size() + 31) / 32) * 32, -1);
+    std::string abc = "X:1\nT:\nM:4/4\nL:1/32\nQ:1/4=100\n"
+                      "V: Vocal clef=treble name=\"Vocal Melody\" snm=\"Vocal\"\n"
+                      "V: Ins clef=treble name=\"Ins Melody\" snm=\"Inst.\"\nK:C\n% chorus\n";
     std::string melody, rests;
     const int natural[7] = {};
     for (size_t begin = 0; begin < notes.size(); begin += 32) {
@@ -71,8 +74,15 @@ static std::string hum_score(const std::vector<float> & mono, bool vocal) {
         }
         melody += "|";
         rests += "Z|";
+        // Match the model's score grammar: each line has at most four bars,
+        // with matching Vocal and Ins lines for the same time span.
+        const size_t next_bar = begin / 32 + 1;
+        if (next_bar % 4 == 0 || next_bar * 32 == notes.size()) {
+            abc += "V: Vocal\n" + (vocal ? melody : rests) + "\nV: Ins\n" +
+                   (vocal ? rests : melody) + "\n";
+            melody.clear();
+            rests.clear();
+        }
     }
-    return "X:1\nT:\nM:4/4\nL:1/32\nQ:1/4=100\nV: Vocal clef=treble name=\"Vocal Melody\" snm=\"Vocal\"\n"
-           "V: Ins clef=treble name=\"Ins Melody\" snm=\"Inst.\"\nK:C\n% chorus\nV: Vocal\n"
-           + (vocal ? melody : rests) + "\nV: Ins\n" + (vocal ? rests : melody) + "\n";
+    return abc;
 }
