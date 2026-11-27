@@ -4,6 +4,7 @@
 #include "audio-io.h"
 #include "sheetsage.h"
 #include "hum-score.h"
+#include "audio-tokenizer.h"
 #include "pipeline.h"
 #include "version.h"
 #include "yyjson.h"
@@ -74,7 +75,7 @@ struct State {
 Yue2Request parse_request(const uint8_t * bytes, size_t size, float source_duration = 0) {
     auto doc = document(bytes, size);
     auto * root = yyjson_doc_get_root(doc.get());
-    for (const char * key : {"style", "caption", "description", "tags", "lyrics", "abc", "cot", "semantic_tokens"}) {
+    for (const char * key : {"style", "caption", "description", "tags", "lyrics", "abc", "cot", "semantic_tokens", "source_tokens"}) {
         auto * v = yyjson_obj_get(root, key);
         require(!v || yyjson_is_str(v), "text request fields must be strings");
         require(!v || std::strlen(yyjson_get_str(v)) == yyjson_get_len(v), "text fields cannot contain NUL characters");
@@ -138,14 +139,20 @@ Yue2Request parse_request(const uint8_t * bytes, size_t size, float source_durat
     require(r.peak_clip >= 0 && r.peak_clip <= 999, "peak_clip must be in [0,999]");
     require(std::isfinite(r.cfg_scale) && (r.cfg_scale == -1 || (r.cfg_scale >= 0 && r.cfg_scale <= 20)), "invalid guidance scale");
     require(r.lm_batch_size == 1 && r.synth_batch_size == 1, "Cantor runs one song per request");
-    require(r.adapters.empty() && r.source_tokens.empty(), "adapters and continuation are not wired in this adapter");
+    require(r.adapters.empty(), "adapters are not supported");
+    require(r.source_tokens.empty() || r.semantic_tokens.empty(), "semantic_tokens and source_tokens are exclusive");
+    if (!r.source_tokens.empty()) {
+        require(std::isfinite(r.source_start) && r.source_start >= 0 && r.source_start <= 360 &&
+                std::isfinite(r.source_end) && (r.source_end == -1 || (r.source_end > r.source_start && r.source_end <= 360)),
+                "invalid continuation interval");
+    }
     require(yue2_sampling_valid(r.abc_sampling, "abc") && r.abc_sampling.max_tokens <= 4096, "invalid score sampling");
     require(yue2_sampling_valid(r.semantic_sampling, "semantic") && r.semantic_sampling.max_tokens <= 9000, "invalid semantic sampling");
     for (const char * key : {"src_audio_path", "ref_audio_path"}) {
         if (source_duration > 0 && !strcmp(key, "src_audio_path")) continue;
         require(!yyjson_obj_get(root, key) || string_value(root, key).empty(), "recordings require the Encode stage");
     }
-    r.semantic_sampling.max_tokens = std::min(r.semantic_sampling.max_tokens, std::max(1, int(r.duration * 25)));
+    r.semantic_sampling.max_tokens = std::min(r.semantic_sampling.max_tokens, std::max(1, r.source_tokens.empty() ? int(r.duration * 25) : int(std::lround(r.duration * 25))));
     r.semantic_sampling.min_tokens = std::min(r.semantic_sampling.min_tokens, r.semantic_sampling.max_tokens);
     request_resolve_seed(&r);
     return r;
@@ -307,13 +314,42 @@ cantor_status encode_source(cantor_ctx & c, const uint8_t * input, size_t size, 
     std::unique_ptr<float, decltype(&free)> pcm(audio_io_read_wav(path.c_str(), &frames, &rate), free);
     require(pcm && frames > 0 && rate > 0, "cannot decode prepared source WAV");
     auto request = parse_request(input, size, static_cast<float>(frames) / rate);
-    require(request.cot != "off" && request.abc.empty() && request.semantic_tokens.empty(),
+    const auto mode = string_value(root, "source_mode");
+    require((mode == "extend" || request.cot != "off") && request.abc.empty() && request.semantic_tokens.empty() && request.source_tokens.empty(),
             "a score-guided cover needs full or melody mode and a recording");
     std::vector<float> mono;
     require(mert_mono_24k(pcm.release(), frames, rate, &mono), "source resampling failed");
-    const auto mode = string_value(root, "source_mode");
-    require(mode.empty() || mode == "hum", "invalid score source mode");
-    if (mode == "hum") {
+    require(mode.empty() || mode == "hum" || mode == "extend", "invalid source mode");
+    if (mode == "extend") {
+        auto * start = yyjson_obj_get(root, "extend_start");
+        auto * end = yyjson_obj_get(root, "extend_end");
+        require(yyjson_is_num(start) && yyjson_is_num(end), "missing extension interval");
+        double added = yyjson_get_num(end) - yyjson_get_num(start);
+        require(std::abs(yyjson_get_num(start) - double(frames) / rate) < 0.001 &&
+                std::isfinite(added) && added >= 1 && yyjson_get_num(end) <= 360.001,
+                "extension must follow the end of the recording within 360 seconds");
+        int tail = std::min<int>(mono.size(), 6 * MERT_SAMPLE_RATE);
+        std::unique_ptr<AudioTokenizer, void(*)(AudioTokenizer *)> tokenizer(new AudioTokenizer{}, [](AudioTokenizer * m) {
+            atok_free(m);
+            delete m;
+        });
+        if (!atok_load(tokenizer.get(), c.tokenizer_path.c_str(), c.mert_path.c_str()))
+            throw std::runtime_error("cannot load the real-audio tokenizer");
+        std::vector<int> ids;
+        DebugDumper dbg{};
+        if (!atok_tokenize(tokenizer.get(), mono.data() + mono.size() - tail, tail, &ids, &dbg) || ids.empty())
+            throw std::runtime_error("could not tokenize the end of the recording");
+        request.cot = "off";
+        for (int id : ids) {
+            if (!request.source_tokens.empty()) request.source_tokens += ',';
+            request.source_tokens += std::to_string(id);
+        }
+        int total = static_cast<int>(ids.size()) + static_cast<int>(std::lround(added * 25));
+        require(total <= 9000, "extension exceeds the music code limit");
+        request.duration = static_cast<float>(total) / 25;
+        request.semantic_sampling.min_tokens = total;
+        request.semantic_sampling.max_tokens = total;
+    } else if (mode == "hum") {
         request.cot = "melody";
         request.abc = hum_score(mono, !request.lyrics.empty());
         require(!request.abc.empty(), "no stable melody was found in the recording");
@@ -380,12 +416,31 @@ bool codes(cantor_ctx & c, State & s, Call & call) {
     const float guidance = r.cfg_scale < 0 ? yue2_default_guidance(cot) : r.cfg_scale;
     std::vector<std::vector<int>> negative;
     if (guidance != 1) negative.push_back(yue2_build_negative_ids(encode, cot, cot == YUE2_COT_OFF ? nullptr : &s.abc));
+    std::vector<int> source;
+    auto sampling = r.semantic_sampling;
+    if (!r.source_tokens.empty()) {
+        std::vector<int> all;
+        require(pipeline_parse_tokens(r.source_tokens, &all) && all.size() <= 9000, "invalid continuation codes");
+        int first = static_cast<int>(std::lround(r.source_start * 25));
+        int last = r.source_end < 0 ? static_cast<int>(all.size()) : static_cast<int>(std::lround(r.source_end * 25));
+        require(first < last && last <= static_cast<int>(all.size()), "empty or out-of-bounds continuation section");
+        for (int i = first; i < last; ++i) source.push_back(all[i] + YUE2_CODEC_OFFSET);
+        sampling.max_tokens -= static_cast<int>(source.size());
+        require(sampling.max_tokens > 0, "continuation requires time after the prefix");
+        sampling.min_tokens = std::min(sampling.min_tokens, sampling.max_tokens);
+        prefix.insert(prefix.end(), source.begin(), source.end());
+        for (auto & branch : negative) branch.insert(branch.end(), source.begin(), source.end());
+        call.offset += static_cast<int>(source.size());
+    }
     {
-        bool ok = yue2_generate(lm, &p.kv, {prefix}, negative, guidance, r.semantic_sampling, r.lm_seed,
+        bool ok = yue2_generate(lm, &p.kv, {prefix}, negative, guidance, sampling, r.lm_seed,
             YUE2_PHASE_SEMANTIC, &generated, Call::cancelled, &call, &s.ar, Call::report);
         s.codes = ok ? generated[0].tokens : s.ar.generated.tokens;
         if (!ok) { if (call.stopped) return false; throw std::runtime_error("semantic generation failed"); }
         s.semantic_truncated = generated[0].truncated;
+        // An interrupted cursor holds only sampled history. Attach the known
+        // prefix exactly once, when the full stream is ready for DIFFUSE.
+        s.codes.insert(s.codes.begin(), source.begin(), source.end());
     }
     require(!s.codes.empty(), "empty semantic stream"); s.phase = 2; s.done = true; s.ar = {};
     return true;
@@ -448,7 +503,7 @@ extern "C" {
 uint32_t cantor_engine_abi_version(void) { return CANTOR_ENGINE_ABI; }
 const char * cantor_engine_model(void) { return "yue2"; }
 const char * cantor_engine_version(void) { return YUE2_VERSION; }
-const char * cantor_engine_capabilities(void) { return "cover"; }
+const char * cantor_engine_capabilities(void) { return "cover,extend"; }
 uint32_t cantor_engine_stages(void) { return (1u << CANTOR_STAGE_ENCODE) | (1u << CANTOR_STAGE_CODES) | (1u << CANTOR_STAGE_DIFFUSE) | (1u << CANTOR_STAGE_DECODE); }
 cantor_error cantor_engine_last_error_code(void) { return last_code; }
 const char * cantor_engine_last_error(void) { return last_message.c_str(); }
