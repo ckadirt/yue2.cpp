@@ -8,6 +8,7 @@
 // YIN's cumulative mean normalized difference. The input rate is 8 kHz.
 static int hum_note(const float * frame) {
     constexpr int window = 320, longest = 124, shortest = 8;
+    constexpr double threshold = 0.24;
     double power = 0;
     for (int i = 0; i < window; ++i) power += frame[i] * frame[i];
     if (power < window * 1e-6) return -1;
@@ -21,7 +22,7 @@ static int hum_note(const float * frame) {
         sum += delta;
         differences[lag] = sum > 0 ? delta * lag / sum : 1;
         int p = lag - 1;
-        if (p < shortest || differences[p] >= 0.17 || differences[p] > differences[lag]) continue;
+        if (p < shortest || differences[p] >= threshold || differences[p] > differences[lag]) continue;
         double left = differences[p - 1], center = differences[p], right = differences[lag];
         double curvature = left + right - 2 * center;
         double period = p + (curvature > 1e-9 ? 0.5 * (left - right) / curvature : 0);
