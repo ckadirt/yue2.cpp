@@ -101,7 +101,7 @@ static void atok_load_layer(WeightCtx * w, const GGUFModel & gf, AtokLayer * l, 
 }
 
 // Load the head from its GGUF and MERT from the GGUF beside it
-static bool atok_load(AudioTokenizer * m, const char * gguf_path) {
+static bool atok_load(AudioTokenizer * m, const char * gguf_path, const char * source_mert = nullptr) {
     *m           = {};
     GGUFModel gf = {};
     if (!gf_load(&gf, gguf_path)) {
@@ -118,9 +118,9 @@ static bool atok_load(AudioTokenizer * m, const char * gguf_path) {
     m->sched          = backend_sched_new(bp, ATOK_GRAPH_NODES);
     m->use_flash_attn = bp.has_gpu;
 
-    std::string mert_path = mert_beside(gguf_path, base_model);
+    std::string mert_path = source_mert ? source_mert : mert_beside(gguf_path, base_model);
     if (!mert_load(&m->mert, mert_path, m->backend, {})) {
-        fprintf(stderr, "[Tokenizer] FATAL: %s expects %s beside it\n", gguf_path, mert_path.c_str());
+        fprintf(stderr, "[Tokenizer] FATAL: %s could not load MERT at %s\n", gguf_path, mert_path.c_str());
         gf_close(&gf);
         return false;
     }

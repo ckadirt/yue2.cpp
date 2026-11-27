@@ -12,6 +12,13 @@ int main(void) {
     assert(cantor_engine_load(duplicate, 2, 0) == 0);
     const cantor_component unknown[] = {{"lm", "a"}, {"embed", "b"}};
     assert(cantor_engine_load(unknown, 2, 0) == 0);
+    const cantor_component bundle[] = {
+        {"audio_tokenizer", "a"}, {"mert", "b"}, {"vae", "c"}, {"lm", "d"}, {"transcriber", "e"}
+    };
+    cantor_ctx * full = cantor_engine_load(bundle, 5, 0);
+    assert(full);
+    cantor_engine_free(full);
+    assert(cantor_engine_load(bundle, 4, 0) == 0);
     const cantor_component parts[] = {{"lm", "missing.gguf"}, {"vae", "missing-vae.gguf"}};
     cantor_ctx * c = cantor_engine_load(parts, 2, 0);
     assert(c);

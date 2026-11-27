@@ -150,6 +150,7 @@ Yue2Request parse_request(const uint8_t * bytes, size_t size) {
 
 struct cantor_ctx {
     std::string lm_path, vae_path, lm_hash, vae_hash;
+    std::string mert_path, transcriber_path, tokenizer_path;
     cantor_load_opts opts{};
     ModelStore * store = nullptr;
     Yue2Pipeline pipe{};
@@ -386,7 +387,7 @@ const char * cantor_engine_last_error(void) { return last_message.c_str(); }
 cantor_ctx * cantor_engine_load(const cantor_component * parts, size_t n, const cantor_load_opts * opts) {
     error(CANTOR_OK, "");
     try {
-        require(parts && n == 2, "YuE2 requires exactly lm and vae components");
+        require(parts && (n == 2 || n == 5), "YuE2 requires the generation pair or the complete audio bundle");
         std::unique_ptr<cantor_ctx> c(new cantor_ctx);
         if (opts) c->opts = *opts;
         require(c->opts.n_threads >= 0 && c->opts.vae_chunk >= 0 && c->opts.vae_overlap >= 0 &&
@@ -394,7 +395,12 @@ cantor_ctx * cantor_engine_load(const cantor_component * parts, size_t n, const 
         for (size_t i = 0; i < n; ++i) {
             require(parts[i].role && parts[i].path && parts[i].path[0], "component role and path required");
             std::string role(parts[i].role);
-            auto * path = role == "lm" ? &c->lm_path : role == "vae" ? &c->vae_path : nullptr;
+            std::string * path = nullptr;
+            if (role == "lm") path = &c->lm_path;
+            else if (role == "vae") path = &c->vae_path;
+            else if (role == "mert") path = &c->mert_path;
+            else if (role == "transcriber") path = &c->transcriber_path;
+            else if (role == "audio_tokenizer") path = &c->tokenizer_path;
             require(path && path->empty(), "unknown or duplicate component role"); *path = parts[i].path;
         }
         require(!c->lm_path.empty() && !c->vae_path.empty(), "lm and vae components required");

@@ -273,7 +273,7 @@ static AdapterTerms ss2_lora_terms(const GGUFModel & gf, float scale) {
 
 // Load the head from its GGUF and MERT from the GGUF beside it, the LoRA
 // merged into MERT on the way
-static bool ss2_load(SheetSage2 * m, const char * gguf_path) {
+static bool ss2_load(SheetSage2 * m, const char * gguf_path, const char * source_mert = nullptr) {
     *m           = {};
     GGUFModel gf = {};
     if (!gf_load(&gf, gguf_path)) {
@@ -291,9 +291,9 @@ static bool ss2_load(SheetSage2 * m, const char * gguf_path) {
     m->sched          = backend_sched_new(bp, SS2_GRAPH_NODES);
     m->use_flash_attn = bp.has_gpu;
 
-    std::string mert_path = mert_beside(gguf_path, base_model);
+    std::string mert_path = source_mert ? source_mert : mert_beside(gguf_path, base_model);
     if (!mert_load(&m->mert, mert_path, m->backend, ss2_lora_terms(gf, c.lora_scale))) {
-        fprintf(stderr, "[SheetSage] FATAL: %s expects %s beside it\n", gguf_path, mert_path.c_str());
+        fprintf(stderr, "[SheetSage] FATAL: %s could not load MERT at %s\n", gguf_path, mert_path.c_str());
         gf_close(&gf);
         return false;
     }
